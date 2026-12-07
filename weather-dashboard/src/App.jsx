@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchTasks,
   createTask,
@@ -10,7 +10,10 @@ import {
   login as loginRequest,
   register as registerRequest,
 } from "./api/authApi";
+import { API_BASE_URL } from "./api/config";
 import "./App.css";
+
+const DEFAULT_CITY = "Berlin";
 
 function App() {
   // ---------------- Auth ----------------
@@ -44,7 +47,7 @@ function App() {
   );
 
   // ---------------- Weather ----------------
-  const [city, setCity] = useState("Berlin");
+  const [city, setCity] = useState(DEFAULT_CITY);
   const [weather, setWeather] = useState(null);
   const [weatherError, setWeatherError] = useState(null);
 
@@ -91,8 +94,6 @@ function App() {
   // ---------------- Toasts ----------------
   const [toasts, setToasts] = useState([]);
 
-  const BACKEND_URL = "http://localhost:8081";
-
   const pathname = window.location.pathname;
   const isResetRoute = pathname === "/reset-password";
 
@@ -115,7 +116,7 @@ function App() {
   }, [profileAvatarUrl]);
 
   // ---------------- Helpers ----------------
-  function showToast(message, type = "success") {
+  const showToast = useCallback((message, type = "success") => {
     const id = Date.now() + Math.random();
     const toast = { id, message, type };
     setToasts((prev) => [...prev, toast]);
@@ -123,7 +124,7 @@ function App() {
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3000);
-  }
+  }, []);
 
   function getInitials(name) {
     if (!name) return "U";
@@ -137,7 +138,7 @@ function App() {
       .toUpperCase();
   }
 
-  function handleLogout() {
+  const handleLogout = useCallback(() => {
     localStorage.removeItem("token");
     setToken(null);
     setTasks([]);
@@ -146,7 +147,7 @@ function App() {
     setUserProfile(null);
     setIsProfileModalOpen(false);
     showToast("Erfolgreich ausgeloggt", "info");
-  }
+  }, [showToast]);
 
   function getStatusColor(status) {
     switch (status) {
@@ -242,14 +243,15 @@ function App() {
   }
 
   // ---------------- Weather ----------------
-  async function loadWeather() {
-    if (!city.trim()) return;
+  const loadWeather = useCallback(async (requestedCity) => {
+    const query = requestedCity.trim();
+    if (!query) return;
 
     try {
       setWeatherError(null);
 
       const res = await fetch(
-        `http://localhost:8081/api/weather?city=${city}`
+        `${API_BASE_URL}/api/weather?city=${encodeURIComponent(query)}`
       );
 
       if (!res.ok) {
@@ -258,23 +260,21 @@ function App() {
 
       const data = await res.json();
 
-      console.log("WEATHER DATA:", data); 
-      
       setWeather(data);
     } catch (err) {
       setWeather(null);
       setWeatherError(err.message);
     }
-  }
+  }, []);
 
   // ---------------- Profile ----------------
-  async function loadProfile(currentToken = token) {
+  const loadProfile = useCallback(async (currentToken) => {
     if (!currentToken) return;
 
     try {
       setProfileLoading(true);
 
-      const res = await fetch(`${BACKEND_URL}/api/account/me`, {
+      const res = await fetch(`${API_BASE_URL}/api/account/me`, {
         headers: {
           Authorization: `Bearer ${currentToken}`,
         },
@@ -292,7 +292,7 @@ function App() {
     } finally {
       setProfileLoading(false);
     }
-  }
+  }, [showToast]);
 
   async function handleSaveProfile() {
     if (!token) return;
@@ -300,7 +300,7 @@ function App() {
     try {
       setProfileSaving(true);
 
-      const res = await fetch(`${BACKEND_URL}/api/account/me`, {
+      const res = await fetch(`${API_BASE_URL}/api/account/me`, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
@@ -331,7 +331,7 @@ function App() {
     }
   }
 
-  async function handleEmailVerification(tokenFromUrl) {
+  const handleEmailVerification = useCallback(async (tokenFromUrl) => {
     if (!tokenFromUrl) return;
 
     try {
@@ -341,7 +341,7 @@ function App() {
       setLoginError(null);
 
       const res = await fetch(
-        `${BACKEND_URL}/verify-email?token=${encodeURIComponent(tokenFromUrl)}`
+        `${API_BASE_URL}/verify-email?token=${encodeURIComponent(tokenFromUrl)}`
       );
 
       const text = await res.text();
@@ -376,7 +376,7 @@ function App() {
     } finally {
       setVerifyLoading(false);
     }
-  }
+  }, [showToast]);
 
   async function handleForgotPassword() {
     if (!email.trim()) {
@@ -390,7 +390,7 @@ function App() {
       setForgotPasswordError("");
       setForgotPasswordMessage("");
 
-      const res = await fetch(`${BACKEND_URL}/forgot-password`, {
+      const res = await fetch(`${API_BASE_URL}/forgot-password`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -445,11 +445,10 @@ function App() {
       setResetMessage("");
 
       const res = await fetch(
-        `${BACKEND_URL}/reset-password?token=${encodeURIComponent(
-          resetToken
-        )}&newPassword=${encodeURIComponent(resetPassword)}`,
+        `${API_BASE_URL}/reset-password`,
         {
           method: "POST",
+          body: new URLSearchParams({ token: resetToken, newPassword: resetPassword }),
         }
       );
 
@@ -482,7 +481,7 @@ function App() {
   }
 
   // ---------------- Tasks ----------------
-  async function loadTasks() {
+  const loadTasks = useCallback(async () => {
     try {
       setTasksLoading(true);
       setTasksError(null);
@@ -499,15 +498,18 @@ function App() {
     } finally {
       setTasksLoading(false);
     }
-  }
+  }, [handleLogout, showToast]);
 
   useEffect(() => {
-    loadWeather();
+    loadWeather(DEFAULT_CITY);
+  }, [loadWeather]);
+
+  useEffect(() => {
     if (token) {
       loadTasks();
       loadProfile(token);
     }
-  }, [token]);
+  }, [token, loadTasks, loadProfile]);
 
   useEffect(() => {
     const path = window.location.pathname;
@@ -523,7 +525,7 @@ function App() {
     if (path === "/reset-password") {
       setResetToken(tokenFromUrl || "");
     }
-  }, []);
+  }, [handleEmailVerification]);
 
   // ---------------- Login / Register ----------------
   async function handleAuth(e) {
@@ -989,7 +991,7 @@ function App() {
                 onChange={(e) => setCity(e.target.value)}
                 placeholder="Stadt eingeben..."
               />
-              <button onClick={loadWeather}>🔎 Wetter laden</button>
+              <button onClick={() => loadWeather(city)}>🔎 Wetter laden</button>
             </div>
 
             {weatherError && (

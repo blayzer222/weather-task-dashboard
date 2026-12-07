@@ -5,7 +5,11 @@ import io.swagger.v3.oas.annotations.Operation;
 import com.example.weathertaskbackend.dto.UpdateProfileRequest;
 import com.example.weathertaskbackend.model.Account;
 import com.example.weathertaskbackend.repository.AccountRepository;
-import com.example.weathertaskbackend.security.JwtService;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.Locale;
 import org.springframework.web.bind.annotation.*;
 
 @Tag(name = "Account", description = "Endpoints for user profile management")
@@ -14,39 +18,36 @@ import org.springframework.web.bind.annotation.*;
 public class AccountController {
 
     private final AccountRepository accountRepository;
-    private final JwtService jwtService;
-
-    public AccountController(AccountRepository accountRepository, JwtService jwtService) {
+    public AccountController(AccountRepository accountRepository) {
         this.accountRepository = accountRepository;
-        this.jwtService = jwtService;
     }
 
     @Operation(summary = "Get current user", description = "Returns the currently authenticated user profile")
     @GetMapping("/me")
-    public Account getCurrentUser(@RequestHeader("Authorization") String authHeader) {
-        String token = authHeader.substring(7);
-        String email = jwtService.extractEmail(token);
-
-        return accountRepository.findByEmail(email)
-                .orElseThrow(() -> new RuntimeException("User not found"));
+    public Account getCurrentUser(@RequestAttribute Integer accountId) {
+        return accountRepository.findById(accountId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Account not found"));
     }
 
      @Operation(summary = "Update current user", description = "Updates email, phone and avatar of the current user")
     @PutMapping("/me")
     public Account updateCurrentUser(
-            @RequestHeader("Authorization") String authHeader,
+            @RequestAttribute Integer accountId,
             @RequestBody UpdateProfileRequest request
     ) {
-        String token = authHeader.substring(7);
-        String email = jwtService.extractEmail(token);
+        Account account = getCurrentUser(accountId);
+        if (request.getEmail() == null || request.getEmail().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Email required");
+        }
 
-        Account account = accountRepository.findByEmail(email)
-                .orElseThrow(() -> new RuntimeException("User not found"));
-
-        account.setEmail(request.getEmail());
+        account.setEmail(request.getEmail().trim().toLowerCase(Locale.ROOT));
         account.setPhone(request.getPhone());
         account.setAvatarUrl(request.getAvatarUrl());
 
-        return accountRepository.save(account);
+        try {
+            return accountRepository.save(account);
+        } catch (DataIntegrityViolationException ex) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Profile conflicts with stored data", ex);
+        }
     }
 }

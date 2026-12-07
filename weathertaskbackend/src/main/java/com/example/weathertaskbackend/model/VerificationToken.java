@@ -6,6 +6,11 @@ import java.time.LocalDateTime;
 @Entity
 public class VerificationToken {
 
+    public enum Purpose {
+        EMAIL_VERIFICATION,
+        PASSWORD_RESET
+    }
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -22,6 +27,14 @@ public class VerificationToken {
 
     @Column(nullable = false)
     private boolean used = false;
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 32)
+    private Purpose purpose;
+
+    public void setPurpose(Purpose purpose) {
+        this.purpose = purpose;
+    }
 
     // Getter & Setter
 

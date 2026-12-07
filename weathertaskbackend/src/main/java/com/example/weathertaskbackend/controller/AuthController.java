@@ -6,17 +6,22 @@ import com.example.weathertaskbackend.dto.LoginRequest;
 import com.example.weathertaskbackend.dto.LoginResponse;
 import com.example.weathertaskbackend.model.Account;
 import com.example.weathertaskbackend.model.VerificationToken;
+import com.example.weathertaskbackend.model.VerificationToken.Purpose;
 import com.example.weathertaskbackend.repository.AccountRepository;
 import com.example.weathertaskbackend.repository.VerificationTokenRepository;
 import com.example.weathertaskbackend.security.JwtService;
 import com.example.weathertaskbackend.service.MailService;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
+import java.util.Locale;
 import java.util.UUID;
 
 @Tag(name = "Authentication", description = "Authentication and account management")
@@ -44,7 +49,10 @@ public class AuthController {
     @Operation(summary = "Login", description = "Authenticate user and return JWT token")
     @PostMapping("/login")
     public LoginResponse login(@RequestBody LoginRequest req) {
-        Account acc = accountRepo.findByEmail(req.email())
+        if (req.email() == null || req.password() == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials");
+        }
+        Account acc = accountRepo.findByEmail(req.email().trim().toLowerCase(Locale.ROOT))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials"));
 
         if (!encoder.matches(req.password(), acc.getPassword())) {
@@ -60,6 +68,7 @@ public class AuthController {
     }
 
     @Operation(summary = "Register", description = "Register a new user and send verification email")
+    @Transactional
     @PostMapping("/register")
     public ResponseEntity<?> register(@RequestBody LoginRequest req) {
         if (req.email() == null || req.email().isBlank() ||
@@ -67,11 +76,17 @@ public class AuthController {
             return ResponseEntity.badRequest().body("email/password required");
         }
 
-        String email = req.email().trim().toLowerCase();
+        String email = req.email().trim().toLowerCase(Locale.ROOT);
 
-        if (accountRepo.existsByEmail(email)) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body("email already exists");
+        Account existing = accountRepo.findByEmail(email).orElse(null);
+        if (existing != null) {
+            if (!existing.isEnabled() && !existing.isEmailVerified()
+                    && encoder.matches(req.password(), existing.getPassword())) {
+                sendVerification(existing);
+                return ResponseEntity.status(HttpStatus.CREATED)
+                        .body("registered - please verify your email");
+            }
+            return ResponseEntity.status(HttpStatus.CONFLICT).body("email already exists");
         }
 
         Account acc = new Account();
@@ -84,25 +99,30 @@ public class AuthController {
         acc.setTimeOfCreation(LocalDateTime.now());
 
         accountRepo.save(acc);
+        sendVerification(acc);
 
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body("registered - please verify your email");
+    }
+
+    private void sendVerification(Account acc) {
         VerificationToken verificationToken = new VerificationToken();
         verificationToken.setToken(UUID.randomUUID().toString());
         verificationToken.setAccount(acc);
+        verificationToken.setPurpose(Purpose.EMAIL_VERIFICATION);
         verificationToken.setExpiresAt(LocalDateTime.now().plusHours(24));
         verificationToken.setUsed(false);
 
         verificationTokenRepository.save(verificationToken);
 
         mailService.sendVerificationEmail(acc.getEmail(), verificationToken.getToken());
-
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body("registered - please verify your email");
     }
 
     @Operation(summary = "Verify email", description = "Verify user email using token")
+    @Transactional
     @GetMapping("/verify-email")
     public ResponseEntity<?> verifyEmail(@RequestParam String token) {
-        VerificationToken verificationToken = verificationTokenRepository.findByToken(token)
+        VerificationToken verificationToken = verificationTokenRepository.findByTokenAndPurpose(token, Purpose.EMAIL_VERIFICATION)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid token"));
 
         if (verificationToken.isUsed()) {
@@ -132,7 +152,7 @@ public class AuthController {
             return ResponseEntity.badRequest().body("email required");
         }
 
-        String email = req.email().trim().toLowerCase();
+        String email = req.email().trim().toLowerCase(Locale.ROOT);
         Account account = accountRepo.findByEmail(email).orElse(null);
 
         // absichtlich neutrale Antwort, damit man nicht erkennen kann,
@@ -144,6 +164,7 @@ public class AuthController {
         VerificationToken resetToken = new VerificationToken();
         resetToken.setToken(UUID.randomUUID().toString());
         resetToken.setAccount(account);
+        resetToken.setPurpose(Purpose.PASSWORD_RESET);
         resetToken.setExpiresAt(LocalDateTime.now().plusMinutes(30));
         resetToken.setUsed(false);
 
@@ -155,14 +176,16 @@ public class AuthController {
     }
 
     @Operation(summary = "Reset password", description = "Reset password using token")
-    @PostMapping("/reset-password")
-    public ResponseEntity<?> resetPassword(@RequestParam String token,
-                                           @RequestParam String newPassword) {
-        if (newPassword == null || newPassword.isBlank()) {
-            return ResponseEntity.badRequest().body("new password required");
+    @Transactional
+    @PostMapping(path = "/reset-password", consumes = MediaType.APPLICATION_FORM_URLENCODED_VALUE)
+    public ResponseEntity<?> resetPassword(@RequestBody MultiValueMap<String, String> form) {
+        String token = form.getFirst("token");
+        String newPassword = form.getFirst("newPassword");
+        if (token == null || token.isBlank() || newPassword == null || newPassword.isBlank()) {
+            return ResponseEntity.badRequest().body("token and new password required");
         }
 
-        VerificationToken verificationToken = verificationTokenRepository.findByToken(token)
+        VerificationToken verificationToken = verificationTokenRepository.findByTokenAndPurpose(token, Purpose.PASSWORD_RESET)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid token"));
 
         if (verificationToken.isUsed()) {
